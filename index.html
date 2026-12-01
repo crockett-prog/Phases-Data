@@ -117,6 +117,9 @@ main { max-width: 980px; margin: 0 auto; padding: 18px 20px 40px; }
 
 .empty { text-align: center; padding: 48px 12px; }
 .empty p { color: var(--muted); max-width: 34ch; margin: 0 auto 18px; }
+.empty .btn { margin: 0 4px 10px; }
+#backupNote { margin-top: 14px; }
+#backupNote .link { padding: 4px; }
 
 .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 26px; padding-top: 20px; border-top: 1px solid var(--line); }
 
@@ -223,12 +226,15 @@ h3 { font-size: 18px; margin: 22px 0 4px; }
 <main>
   <p class="left" id="leftCount"></p>
   <div class="grid" id="myGrid"></div>
+  <p class="hint" id="backupNote" hidden>This list is only saved on this device. <button type="button" class="link" data-open="pick">Name it to back it up</button></p>
   <div class="empty" id="emptyHome" hidden>
     <p id="emptyMsg"></p>
     <button type="button" class="btn primary" id="emptyBtn" data-open="pick">Choose my learners</button>
+    <button type="button" class="btn" id="emptyLoad" data-open="load">Load a saved list</button>
   </div>
   <div class="actions">
     <button type="button" class="btn" data-open="pick">Edit my learners</button>
+    <button type="button" class="btn" data-open="load">Load saved list</button>
     <button type="button" class="btn" data-open="other">Log someone else</button>
     <button type="button" class="btn" data-open="manage">Manage roster</button>
   </div>
@@ -258,6 +264,10 @@ h3 { font-size: 18px; margin: 22px 0 4px; }
 <dialog id="dlgPick" aria-labelledby="pickTitle">
   <div class="sheet">
     <div class="sheet-head"><h2 id="pickTitle">My learners</h2></div>
+    <label class="lbl" for="listName">List name</label>
+    <input type="text" id="listName" maxlength="40" placeholder="e.g. Crockett or Room 4" autocomplete="off">
+    <p class="hint">Naming your list backs it up to the Sheet so you can load it on any device.</p>
+    <label class="lbl" for="pickSearch">Learners</label>
     <input type="search" id="pickSearch" placeholder="Search names" autocomplete="off" aria-label="Search names">
     <div class="list" id="pickList"></div>
     <div class="sheet-foot">
@@ -265,6 +275,16 @@ h3 { font-size: 18px; margin: 22px 0 4px; }
       <button type="button" class="btn" data-close>Cancel</button>
       <button type="button" class="btn primary" id="savePick">Save list</button>
     </div>
+  </div>
+</dialog>
+
+<!-- Load saved list -->
+<dialog id="dlgLoad" aria-labelledby="loadTitle">
+  <div class="sheet">
+    <div class="sheet-head"><h2 id="loadTitle">Load a saved list</h2></div>
+    <p class="err" id="loadErr" hidden></p>
+    <div class="list" id="loadList"></div>
+    <div class="sheet-foot"><button type="button" class="btn" data-close>Cancel</button></div>
   </div>
 </dialog>
 
@@ -312,7 +332,7 @@ const DOMAINS = [
   { key: 'engagement', label: 'Engagement' },
   { key: 'critical_thinking', label: 'Critical Thinking' }
 ];
-const LS = { learners: 'wp.learners', mine: 'wp.myLearners', queue: 'wp.queue', logged: 'wp.logged' };
+const LS = { learners: 'wp.learners', mine: 'wp.myLearners', queue: 'wp.queue', logged: 'wp.logged', listName: 'wp.listName' };
 
 /* ===== Helpers ===== */
 const $ = s => document.querySelector(s);
@@ -339,12 +359,13 @@ function autoSlot() {
 /* ===== State ===== */
 let learners = store.get(LS.learners, []);
 let mine = new Set(store.get(LS.mine, []));
+let listName = store.get(LS.listName, '');
 let queue = store.get(LS.queue, []);
+let workDate = todayStr();   // the day scores count for; resets to today on reload
 let serverLogged = new Set();
 const cachedLogged = store.get(LS.logged, null);
 if (cachedLogged && cachedLogged.date === workDate) serverLogged = new Set(cachedLogged.keys);
 
-let workDate = todayStr();   // the day scores count for; resets to today on reload
 let workSlot = autoSlot();
 let pinnedFrom = null;      // auto slot at the moment staff overrode it
 let online = navigator.onLine;
@@ -466,10 +487,13 @@ function renderHome() {
     else if (!learners.length) msg = 'Loading the roster…';
     $('#emptyMsg').textContent = msg;
     $('#emptyBtn').hidden = !learners.some(l => l.active);
+    $('#emptyLoad').hidden = !configured();
+    $('#backupNote').hidden = true;
     return;
   }
 
   empty.hidden = true;
+  $('#backupNote').hidden = !!listName;
   const remaining = list.filter(l => !isLogged(l.id, workSlot)).length;
   left.textContent = remaining
     ? `${remaining} of ${list.length} left for ${workSlot}`
@@ -546,6 +570,7 @@ $('#saveScore').addEventListener('click', () => {
 let pickSet = new Set();
 function openPick() {
   pickSet = new Set(mine);
+  $('#listName').value = listName;
   $('#pickSearch').value = '';
   renderPick();
   $('#dlgPick').showModal();
@@ -568,13 +593,50 @@ $('#pickList').addEventListener('change', e => {
   c.checked ? pickSet.add(c.dataset.id) : pickSet.delete(c.dataset.id);
   updatePickCount();
 });
-$('#savePick').addEventListener('click', () => {
+$('#savePick').addEventListener('click', async () => {
   mine = new Set(pickSet);
   store.set(LS.mine, [...mine]);
+  const name = $('#listName').value.trim().replace(/\s+/g, ' ');
+  listName = name;
+  store.set(LS.listName, listName);
   $('#dlgPick').close();
   renderHome();
-  toast('Saved your learner list');
+  if (!name || !configured()) { toast('Saved on this device'); return; }
+  try {
+    await apiPost({ action: 'saveList', name, ids: [...mine] });
+    toast(`Saved and backed up as “${name}”`);
+  } catch (e) {
+    toast('Saved on this device. Backup failed, so save again when online.');
+  }
 });
+
+/* ===== Load a saved list ===== */
+async function openLoad() {
+  $('#loadErr').hidden = true;
+  $('#loadList').innerHTML = '<p class="muted pad">Loading saved lists…</p>';
+  $('#dlgLoad').showModal();
+  try {
+    const j = await apiGet({ action: 'lists' });
+    const lists = (j.lists || []).sort((a, b) => a.name.localeCompare(b.name));
+    $('#loadList').innerHTML = lists.length
+      ? lists.map(l => `<button type="button" class="row row-btn" data-name="${esc(l.name)}">${esc(l.name)} <span class="muted">${l.ids.length} learners</span></button>`).join('')
+      : '<p class="muted pad">No saved lists yet. Name a list under Edit my learners to create one.</p>';
+    $('#loadList').onclick = e => {
+      const b = e.target.closest('[data-name]'); if (!b) return;
+      const l = lists.find(x => x.name === b.dataset.name); if (!l) return;
+      mine = new Set(l.ids); store.set(LS.mine, [...mine]);
+      listName = l.name; store.set(LS.listName, listName);
+      $('#dlgLoad').close();
+      renderHome();
+      toast(`Loaded “${l.name}”`);
+    };
+  } catch (e) {
+    $('#loadList').innerHTML = '';
+    const el = $('#loadErr');
+    el.textContent = e instanceof TypeError ? 'Couldn’t reach the Sheet. Check the connection and try again.' : e.message;
+    el.hidden = false;
+  }
+}
 
 /* ===== Log someone else ===== */
 function openOther() {
@@ -675,6 +737,7 @@ document.addEventListener('click', e => {
     if (v === 'pick') openPick();
     else if (v === 'other') openOther();
     else if (v === 'manage') openManage();
+    else if (v === 'load') openLoad();
     return;
   }
   const close = e.target.closest('[data-close]');
