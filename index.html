@@ -362,7 +362,7 @@ const DOMAINS = [
   { key: 'engagement', short: 'E', label: 'Engagement' },
   { key: 'critical_thinking', short: 'CT', label: 'Critical Thinking' }
 ];
-const LS = { learners: 'wp.learners', mine: 'wp.myLearners', listName: 'wp.listName', cells: 'hp.cells', day: 'hp.day', extras: 'hp.extras', view: 'hp.view' };
+const LS = { learners: 'wp.learners', mine: 'wp.myLearners', listName: 'wp.listName', cells: 'hp.cells', day: 'hp.day', extras: 'hp.extras', view: 'hp.view', device: 'hp.device' };
 
 /* ===== Helpers ===== */
 const $ = s => document.querySelector(s);
@@ -391,6 +391,11 @@ function nowSlot() {
 }
 
 /* ===== State ===== */
+// Each phone/iPad keeps its own entries, so two staff can score the same kid in the same hour.
+const DEVICE = store.get(LS.device, null) || (() => {
+  const id = 'D' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  store.set(LS.device, id); return id;
+})();
 let learners = store.get(LS.learners, []);
 let mine = new Set(store.get(LS.mine, []));
 let listName = store.get(LS.listName, '');
@@ -444,7 +449,7 @@ async function refresh() {
   lastRefresh = Date.now();
   try {
     const forDate = date, gen = flushGen;
-    const j = await apiGet({ action: 'bootstrap', date: forDate });
+    const j = await apiGet({ action: 'bootstrap', date: forDate, device: DEVICE });
     if (forDate !== date) return;
     if (gen !== flushGen) { lastRefresh = 0; return; }   // a save landed mid-read; next tick reads again
     learners = j.learners;
@@ -469,7 +474,7 @@ async function flush() {
   const batch = cells.slice();
   try {
     await apiPost({ action: 'set', cells: batch.map(c => ({
-      learner_id: c.learner_id, date: c.date, slot: c.slot, field: c.field, value: c.value, client_ts: c.ts })) });
+      learner_id: c.learner_id, date: c.date, slot: c.slot, field: c.field, value: c.value, client_ts: c.ts, device: DEVICE })) });
     batch.forEach(c => {
       if (c.date !== date) return;
       const r = day[c.learner_id + '|' + c.slot] || (day[c.learner_id + '|' + c.slot] = {});
